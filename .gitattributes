@@ -1,0 +1,2 @@
+# Bundle checksums require identical bytes on every checkout, including Windows.
+serving_bundle/** -text

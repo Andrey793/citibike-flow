@@ -1,0 +1,3 @@
+target,train_rows,valid_rows,best_iteration,unseen_validation_station_rows,model_path,validation_rows,validation_positive_rows,validation_mae,validation_rmse,validation_positive_mae,validation_zero_baseline_mae,validation_zero_baseline_rmse
+inflow,238617792,62150400,97,1569024,models/lightgbm_2025/lightgbm_inflow.txt,62150400,7218624,0.2235069245134497,0.47877447027320874,0.973096835796166,0.1711161955514365,0.5994033811167588
+outflow,238617792,62150400,105,1569024,models/lightgbm_2025/lightgbm_outflow.txt,62150400,7229310,0.22134722908308635,0.4793079817018609,0.9656722584789909,0.17155905673977964,0.6002685892670316

@@ -1,0 +1,16 @@
+**/__pycache__
+**/.pytest_cache
+**/target
+**/logs
+.git
+.aws
+.agents
+.codex
+data
+*.csv
+*.ipynb
+tests
+models/lightgbm_2024
+models/versions
+models/active.json
+.env

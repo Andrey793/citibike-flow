@@ -1,0 +1,11 @@
+name: bike_features
+version: '1.0'
+config-version: 2
+profile: bike_features
+model-paths: [models]
+test-paths: [tests]
+models:
+  bike_features:
+    +materialized: table
+    +engine: MergeTree()
+    +order_by: station_id

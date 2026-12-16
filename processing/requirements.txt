@@ -1,0 +1,7 @@
+clickhouse-connect==0.8.18
+numpy==2.2.6
+pandas==2.2.3
+pyarrow==19.0.1
+dbt-core==1.9.4
+dbt-clickhouse==1.9.2
+requests==2.32.5

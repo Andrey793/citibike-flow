@@ -1,0 +1,24 @@
+global:
+  # "Scrape" means request cAdvisor's /metrics endpoint and save its values.
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: cadvisor
+    static_configs:
+      - targets: [cadvisor:8080]
+    metric_relabel_configs:
+      # Keep our project, including short-lived Airflow job containers.
+      - source_labels: [container_label_bike_project]
+        regex: bike-demand
+        action: keep
+      - source_labels: [container_label_com_docker_compose_service]
+        target_label: service
+      # Airflow jobs have a bike.job label instead of being long-running services.
+      - source_labels: [container_label_bike_job]
+        regex: '(.+)'
+        replacement: '$1'
+        target_label: service
+      - regex: 'container_label_.*'
+        # Keep the readable service label; discard the original metadata labels.
+        action: labeldrop

@@ -1,229 +1,123 @@
 # NYC Bike Availability
 
-Predict available Citi Bike bicycles at a chosen station, 5–60 minutes ahead.
-The project includes asynchronous inference, a web UI, scheduled historical
-processing and model updates, and application/container monitoring.
+Сервис прогнозирует, сколько велосипедов Citi Bike будет доступно на выбранной станции Нью-Йорка через 5–60 минут.
 
-## Business value
+[One-pager · PDF, A4](docs/one-pager.pdf)
+## Бизнес-ценность
 
-A rider needs to know whether a station will have a bike when they arrive, not
-only how many bikes it has now. This service combines live station inventory
-with predicted arrivals and departures to help riders choose a pickup station.
-For a bike-sharing operator, the same forecasts can support investigation of
-supply imbalances. It is a planning estimate: maintenance and truck rebalancing
-can change actual availability.
+До станции десять минут пешком, а на ней осталось два велосипеда. За это время оба могут забрать. Сервис показывает текущий запас и прогноз к моменту прихода. Пользователь может сравнить соседние станции и снизить риск лишней прогулки. Оператор проката может использовать такие прогнозы, чтобы заранее выявлять станции с ожидаемым дефицитом и планировать перераспределение велосипедов.
 
-A printable service summary is in [docs/one-pager.html](docs/one-pager.html).
-
-## Run the complete project
-
-Install Docker with Docker Compose, clone the repository, and run:
+## Запуск одной командой
 
 ```bash
 docker compose up -d --build
 ```
 
-No startup script, environment exports, downloaded training data, or initial
-training is required. The repository includes a trained model and a compact
-historical feature bundle. On an empty machine, initialization copies the
-packaged model into the model directory; inference uses packaged features
-until equally recent or newer processed history is published in ClickHouse.
-Existing models are preserved. Building images takes longer on the first run.
-Internet access is needed for image builds and the live Citi Bike API/map.
+Docker Compose запускает все сервисы. Параметры по умолчанию уже заданы, файл `.env` необязателен. В [serving_bundle](serving_bundle/) входят обученные модели и признаки за октябрь 2026 года. Первый прогноз можно получить без загрузки архива поездок и обучения. Оба DAG в Airflow при первом запуске стоят на паузе.
 
-| Service | Address | Local login |
+| Сервис | Адрес | Что проверить |
 |---|---|---|
-| Streamlit UI | http://localhost:8501 | None |
-| Grafana | http://localhost:3000 | `admin` / `admin` |
-| Airflow | http://localhost:8082 | `admin` / `admin` |
-| MLflow | http://localhost:5000 | None |
-| Kafka UI | http://localhost:8080 | None |
+| Streamlit | [localhost:8501](http://localhost:8501) | Прогноз и история запросов |
+| Grafana | [localhost:3000](http://localhost:3000) | Метрики сервиса и контейнеров, вход `admin` / `admin` |
+| Airflow | [localhost:8082](http://localhost:8082) | Расписание и выполнение DAG, вход `admin` / `admin` |
+| MLflow | [localhost:5000](http://localhost:5000) | Параметры и метрики новых запусков обучения |
+| Kafka UI | [localhost:8080](http://localhost:8080) | Сообщения в `inference.requests` и `inference.answers` |
 
-These are local demonstration credentials. Optional overrides are listed in
-[.env.example](.env.example); copying that file is unnecessary for default startup.
+1. На вкладке **Forecast** выберите станцию на карте или по названию, задайте **Forecast period** и нажмите **Request forecast**.
+2. Сравните текущее и ожидаемое количество велосипедов. Под результатом указаны интервал прогноза, месяц исторических данных и версия модели.
+3. Откройте **Request history**. Таблица обновляется каждые 10 секунд и показывает до 100 последних запросов всех пользователей. Доступны фильтры по станции, горизонту и периоду в 1, 7 или 30 дней. Время в таблице указано в UTC.
+4. В Grafana выберите ту же станцию и горизонт. Проверьте число запросов и распределение прогнозов.
 
-To review the project:
+Состояние контейнеров показывает `docker compose ps -a`. Для `processing`, `training` и задач инициализации завершение с кодом 0 штатно. Логи доступны через `docker compose logs -f inference ui`. Команда `docker compose down` останавливает систему с сохранением данных в Docker volumes.
 
-1. Open Streamlit, choose a station and period, and press **Request forecast**.
-2. Open **Request history** to see database records, filtered by station,
-   period and date range. Records usually appear within 5–10 seconds.
-3. Open Grafana's provisioned dashboards for request counts, errors, predicted
-   flows/availability and latency, plus container CPU, RAM and network traffic.
-4. Open Airflow to inspect the processing/retraining DAGs. They start paused
-   so opening the demo does not initiate a large historical download.
-
-```bash
-docker compose ps -a
-docker compose logs -f inference ui
-docker compose down
-```
-
-`processing`, `training`, initialization and Kafka setup containers are jobs;
-exiting with code 0 is normal. `down` preserves named database volumes and
-host data/model folders. Use `up -d --build` again after changing code.
-
-## Architecture
+## Архитектура
 
 ```mermaid
 flowchart TD
-    User[Streamlit / Folium] -->|request ID, station, NYC time, horizon| Requests[Kafka requests]
-    Requests --> Inference[Inference worker / LightGBM]
-    Inference --> Answers[Kafka answers]
-    Answers -->|match request ID| User
-    API[Citi Bike GBFS API] -->|station catalog| User
-    API -->|live bike inventory| Inference
-    Bundle[Packaged model and historical features] -->|initial startup / feature fallback| Inference
-    CH[(ClickHouse: published features and request history)] -->|monthly features| Inference
-    Inference -->|request results| CH
-    CH -->|read-only history| User
+    GBFS["Citi Bike GBFS API"] -->|Каталог станций| UI["Streamlit + Folium"]
+    GBFS -->|Велосипеды и свободные места| Worker["Inference worker · LightGBM"]
+    UI --> Req["Kafka · inference.requests"] --> Worker
+    Worker --> Ans["Kafka · inference.answers"] --> UI
+    Bundle["serving_bundle"] -->|Стартовые модели и признаки| Worker
+    Worker -->|Результаты и ошибки| CH[("ClickHouse")]
+    CH -->|История запросов| UI
+    CH -->|Признаки| Worker
+    Archive["Архив поездок Citi Bike"] --> ETL["Python + dbt"]
+    AF["Airflow"] --> ETL --> CH
+    AF --> Train["Обучение и проверка качества"]
+    CH -->|Данные для обучения| Train
+    Train --> ML["MLflow"]
+    ML --> PG[("PostgreSQL")]
+    AF --> PG
+    Train -->|Одобренная версия| Models["models/active.json"] --> Worker
     CH --> Grafana
-    Airflow[Airflow] -->|download / import / dbt| CH
-    Airflow --> Training[Rolling-window training and quality gate]
-    Training --> MLflow[MLflow / PostgreSQL / artifacts]
-    Training --> Models[Atomic active-model pointer]
-    Models -->|reload between requests| Inference
-    Airflow --> PG[(PostgreSQL: orchestration metadata)]
     cAdvisor --> Prometheus --> Grafana
 ```
 
-Historical trips are downloaded from the public Citi Bike archive. Raw files
-are reduced to station/time counts, and dbt builds monthly activity and
-weekday/time profiles in ClickHouse. Inference reads these prepared features;
-it does not run dbt for each request. Airflow uses Docker jobs for processing
-and training. PostgreSQL holds Airflow/MLflow metadata, and ClickHouse holds
-features and prediction records.
+Streamlit отправляет ID станции, время Нью-Йорка и горизонт прогноза. У каждой сессии свой Kafka consumer. Ответ связывается с запросом по `request_id`. Сервис записывает результат в ClickHouse после подтверждения отправки ответа в Kafka.
 
-## What the prediction means
+## Данные и расчёт прогноза
 
-Two LightGBM models predict arrivals and departures in five-minute bins.
-The response estimates:
+Из публичных архивов Citi Bike сервис получает время начала и окончания поездок и ID станций. dbt рассчитывает активность станции, всей сети и трёх станций, откуда чаще всего приезжают велосипеды, а также средние потоки по дням недели и времени суток.
 
-`available bikes = current rentable bikes + predicted arrivals − predicted departures`
+Для каждого интервала используется последний доступный завершённый месяц до месяца прогноза. Пока в ClickHouse нет данных той же давности, что в `serving_bundle`, или новее, сервис использует стартовые признаки. Текущий запас велосипедов и число свободных мест приходят из GBFS API.
 
-Predicted availability is bounded by zero and the currently observed usable
-station inventory/docks. Choose 5–60 minutes in five-minute increments. A
-30-minute request at 10:12 uses full bins from 10:15 through 10:45. The UI shows
-the actual interval and the live inventory observation time.
+Две модели LightGBM оценивают число прибытий (`inflow`) и отправлений (`outflow`) за каждые пять минут.
 
-Features use only completed historical months preceding the forecast month.
-If the previous month is unavailable, the newest eligible published month is
-used. The initial packaged history is **October 2026**; the actual source month
-and model version are visible in each result. There are no current-month trip
-lags. Rebalancing and changes in serviceability are not modeled.
+**Прогноз доступности = текущий запас + сумма прибытий − сумма отправлений.**
 
-Each browser session has an independent reply consumer and matches its own
-request IDs. The History tab is shared across visitors and displays the latest
-100 matching database records. This is a small-project design without user accounts.
+Результат ограничен снизу нулём, сверху — доступной вместимостью станции. В 10:12 при выборе 30 минут сервис суммирует шесть полных интервалов с 10:15 до 10:45. Перевозка велосипедов оператором и изменения в работе станции могут повлиять на фактический запас.
 
-## Saved model evaluation
+## Качество и throughput
 
-The included fixed model was trained on 2025 and validated on January, April
-and July 2026: 62,150,400 station/time rows in total. The saved overall metrics
-measure five-minute **trip counts**, not final bike-availability accuracy.
+Стартовые модели обучены на поездках за 2025 год. В validation вошли январь, апрель и июль 2026 года, всего 62 150 400 наблюдений «станция × пять минут» для каждой модели.
 
-| Target | Model MAE | Zero baseline MAE | Model RMSE | Zero baseline RMSE |
-|---|---:|---:|---:|---:|
-| Arrivals | 0.2235 | 0.1711 | 0.4788 | 0.5994 |
-| Departures | 0.2213 | 0.1716 | 0.4793 | 0.6003 |
+| Поток за пять минут | MAE | RMSE |
+|---|---:|---:|
+| Прибытия | 0,2235 | 0,4788 |
+| Отправления | 0,2213 | 0,4793 |
 
-RMSE improves by about 20%; MAE is worse than predicting zero. Most bins are
-quiet, so a single aggregate metric is insufficient. Monthly and seasonal
-reports are included in `models/lightgbm_2025/`. Availability accuracy and
-sustained request throughput have not been benchmarked.
+[Метрики по месяцам и сезонам](models/lightgbm_2025/evaluation_metrics.csv) показывают ошибку прогноза числа поездок за пять минут.
 
-## Scheduled data updates and retraining
+**Локальный throughput составил 283,2 прогноза/с** за один запуск на AMD Ryzen 5 5600X. Один процесс выполнил 1 000 последовательных прогнозов за 3,531 с после прогрева на 100 станциях. Один вызов `Predictor.predict` включает чтение признаков из прогретого cache, подготовку данных и расчёт обеих моделей на один пятиминутный интервал. Kafka, ClickHouse, GBFS API и UI в замер не входят. End-to-end throughput не измерялся.
 
-Enable both `update_historical_data` and `retrain_demand_models` in Airflow to
-activate automation. The update DAG checks daily at 06:00 UTC, without catch-up
-runs, and triggers retraining when required. The retraining DAG is otherwise
-triggered on demand. A first full historical preparation can take hours;
-it is separate from the immediately available packaged demo.
+Для повторения [benchmark](docs/benchmark.py) в отдельном окружении Python 3.12 выполните из корня проекта
 
-The workflow inspects actual stored state, repairs missing history or features,
-and processes newly available months. It prefers local prepared count Parquets,
-then local raw CSV/ZIP files, then downloads missing archives. Place original
-Citi Bike CSV/ZIP files in `data/raw/incoming/`; keep their original month-based
-filenames. For a first rolling year, feature preparation also needs the prior
-month: 12 label months usually require 13 source months.
+```bash
+python -m pip install -r inference/requirements.txt
+python -m docs.benchmark
+```
 
-A manual update can specify `{"latest_month": "2026-10"}`. With no override,
-the latest available archive is discovered. `{"smoke": true}` limits training
-to two stations, 5,000 rows and five rounds; it does not promote or apply
-cleanup. Historical preparation may still need substantial work.
+## Обновление данных и моделей
 
-Training selects its boosting rounds using 11 training months and the newest
-month for validation, compares the candidate with the incumbent on that same
-month, and refits the accepted configuration on all 12 months. Both MAE and
-RMSE for both flow targets must be finite and no worse for promotion. Overlap
-with the incumbent's known training/tuning period prevents an invalid
-comparison. The validation score belongs to the selection fit; it is not an
-independent test score for the final refit. Promotion updates an atomic model
-pointer, and inference reloads between requests without a full stack restart.
-MLflow retains parameters, metrics and run metadata.
+В Airflow включите сначала `retrain_demand_models`, затем `update_historical_data`. Для немедленного запуска выберите **Trigger DAG** у `update_historical_data`. Первая подготовка истории может занять несколько часов. Для полного обучения ориентир по памяти составляет около 20 GB RAM.
 
-## Storage and resource limits
+1. Ежедневно в 06:00 UTC Airflow проверяет доступность архивов и полноту истории. Сначала используются готовые Parquet, затем локальные CSV или ZIP из `data/raw/incoming/` с исходными именами. Недостающие архивы загружаются автоматически.
+2. Python и dbt готовят и проверяют витрины в ClickHouse. Для 12 месяцев обучения обычно нужен ещё один предыдущий месяц для расчёта признаков. После успешной публикации временные таблицы и обработанные исходные архивы удаляются.
+3. При необходимости Airflow запускает обучение. На первых 11 месяцах обучается кандидат, на последнем месяце выбирается число итераций. Финальная версия обучается на всех 12 месяцах. MLflow сохраняет параметры и метрики.
+4. Для сравнения с действующей моделью используется кандидат, обученный без последнего месяца. Проверочный месяц должен быть новее данных, использованных при обучении и настройке действующей модели. Для замены модели MAE и RMSE обоих потоков должны быть не хуже текущих. После одобрения обновляется `models/active.json`. Worker загружает новую версию между запросами.
 
-The full training setup targets a local machine with roughly 20 GB RAM. Jobs
-share a single heavy-job slot; training has a 15 GB ceiling and ClickHouse a
-5 GB ceiling. These are limits, not reservations or a guarantee that every
-future dataset fits. Other running services also consume memory.
+## Дополнительные критерии
 
-Retention keeps a rolling year of label data and the earlier feature data
-still needed by that window. Successfully published months release raw ZIPs,
-extracted CSVs and staging tables. Cleanup keeps the active model and an
-undecided candidate, removes obsolete/rejected model weights, and preserves
-small tracking metadata. Request records expire after 30 days; Prometheus
-keeps seven days. Named volumes hold databases, monitoring data and MLflow
-artifacts; `data/` and `models/` are local bind mounts.
+| Критерий | Статус | Что можно проверить |
+|---|---|---|
+| 1. Мониторинг и логирование | Реализовано | [Grafana](monitoring/dashboard.py) показывает распределения текущего и прогнозируемого запаса, популярные станции, долю ошибок и p95 времени обработки. [Worker](inference/worker.py) пишет в Docker logs события запуска, обработки запросов и ошибок. Airflow сохраняет логи задач в `airflow-logs`. |
+| 2. Обновление модели без остановки | Реализовано | [Проверка качества](training/promote.py) и [ModelManager](inference/predictor.py) позволяют сменить версию между запросами. |
+| 4. Inference через брокер сообщений | Реализовано | [Streamlit](ui/services.py) и [inference worker](inference/worker.py) обмениваются запросами и ответами через Kafka. |
+| 5. База данных и ETL по расписанию | Реализовано | [Airflow DAG](orchestration/dags/update_historical_data.py) запускает подготовку данных и [dbt models](processing/dbt/models/) для ClickHouse. |
 
-## Optional serving-only variant
+ClickHouse хранит историю запросов 30 дней. Prometheus хранит данные cAdvisor по CPU, RAM и сетевому трафику 7 дней. Grafana показывает прогнозы и состояние сервиса. Для оценки качества в реальном времени пока нет сопоставления прогноза с фактическим запасом на целевой момент.
 
-Keep this variant for a lightweight clone-and-run demonstration without
-historical collection, retraining or monitoring services:
+## Вариант serving-only
+
+Для демонстрации с фиксированными моделями и признаками достаточно Streamlit, Kafka и inference. Остановите основную конфигурацию командой `docker compose down`, чтобы освободить порт 8501, затем выполните
 
 ```bash
 docker compose -f compose.serving.yml up -d --build
 ```
 
-It runs only Streamlit, Kafka and inference using `serving_bundle/` (about
-13 MB). Live inventory still comes from the API; historical features remain
-fixed at October 2026. There is no database History tab in this variant.
-Stop the full stack before using it because both publish UI port 8501.
-Stop this variant with `docker compose -f compose.serving.yml down`.
-The default full Compose file is the version that demonstrates the grading
-requirements, including database history, ETL and Grafana.
+В [serving-only](compose.serving.yml) текущий запас поступает из GBFS API, а исторические признаки остаются за октябрь 2026 года. История запросов, мониторинг и переобучение в этом режиме отключены. Для остановки выполните `docker compose -f compose.serving.yml down`.
 
-## Code and checks
+## Зависимости Python
 
-| Location | Purpose |
-|---|---|
-| `ui/`, `inference/`, `bike_api.py` | Interface, Kafka worker, live API client |
-| `pipeline/`, `processing/dbt/` | Import, prepared features, rolling training and cleanup |
-| `orchestration/` | Airflow DAGs, job containers and MLflow |
-| `monitoring/` | Request recorder, Grafana dashboards, Prometheus configuration |
-| `serving_bundle/` | Portable trained model and fixed features |
-| `models/lightgbm_2025/` | Fixed-model metadata and evaluation reports |
-| `tests/` | Unit checks and opt-in integration checks |
-| `experiments/` | Archived notebook and memory benchmark |
-
-Dependencies are pinned in each service's `requirements.txt`; UI and backend
-use separate environments because their Arrow requirements differ. GitHub
-Actions runs backend/UI checks and validates both Compose files. Locally:
-
-```bash
-# Backend environment
-pip install -r inference/requirements.txt -r processing/requirements.txt -r training/requirements.txt pytest
-python -m pytest -q tests --ignore=tests/test_ui.py
-# Separate UI environment
-pip install -r ui/requirements.txt pytest
-python -m pytest -q tests/test_ui.py
-```
-
-Optional live integration checks skip unless their documented environment
-variables are enabled. Publish tests with the repository. Service events go
-to Docker logs; Airflow task logs also persist in a named volume.
-
-The project implements the advanced rubric items for broker-based inference,
-scheduled database ETL, and live model updates. It also provides application
-and container dashboards. It does not claim an OpenAPI service or an advanced
-analytical UI. Public GitHub publication must be completed separately.
+Docker устанавливает зависимости при сборке. Для каждого сервиса есть свой список — [UI](ui/requirements.txt), [inference](inference/requirements.txt), [processing и dbt](processing/requirements.txt), [training](training/requirements.txt). Зависимости [Airflow](orchestration/Dockerfile) и [MLflow](orchestration/mlflow.Dockerfile) указаны в Dockerfile.

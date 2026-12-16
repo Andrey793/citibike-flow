@@ -1,0 +1,7 @@
+clickhouse-connect==0.8.18
+numpy==2.2.6
+pandas==2.2.3
+pyarrow==19.0.1
+lightgbm==4.6.0
+cffi==1.17.1
+confluent-kafka==2.10.0

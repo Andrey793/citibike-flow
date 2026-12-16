@@ -1,0 +1,37 @@
+{
+  "format_version": 1,
+  "feature_columns": [
+    "station_id",
+    "year",
+    "month",
+    "date",
+    "weekday",
+    "hour",
+    "minute",
+    "prev_month_avg_inflow_50min",
+    "prev_month_avg_outflow_50min",
+    "network_outflow_prev_month",
+    "station_inflow_prev_month",
+    "station_outflow_prev_month",
+    "station_inflow_last7d_prev_month",
+    "station_outflow_last7d_prev_month",
+    "neighbor_inflow_prev_month",
+    "neighbor_outflow_prev_month",
+    "neighbor_inflow_last7d_prev_month",
+    "neighbor_outflow_last7d_prev_month",
+    "incoming_neighbor_count_prev_month"
+  ],
+  "model_version": "lightgbm_2025:72056d497ad3",
+  "history_month": "2026-10",
+  "feature_build": "bike_build_6736d70ff272456ba314be3d6e2a7f81",
+  "network_outflow_prev_month": 5085486.0,
+  "created_at": "2026-12-07T11:30:01.408843-05:00",
+  "checksums": {
+    "model/lightgbm_outflow.txt": "f3fff10653a7aff41960d6fd7c4911a04426ed81e604ea399e7e648bd51a1939",
+    "model/inflow_metadata.json": "e9cd81120f3a2cc69cea44f5d2c1c30f37f2daac75ae12281d17f688f4e77ab8",
+    "model/lightgbm_inflow.txt": "1e0936ca9a922b125b7753f69266ba90d8c0efe1fa2133e378b1f1f904a5319c",
+    "model/outflow_metadata.json": "e86fdb6c88182151dbff7caaf31b960aa285d3adf0e7bef53b36b86b8ec3255c",
+    "features/profiles.parquet": "be0cd5d68e9e3f159153682638a2f282dd3371a643c2a8460c1ac33a8134437e",
+    "features/activity.parquet": "70db179da689d0fa44550fca9218dba8c3a7ba804025573973250d1227381684"
+  }
+}

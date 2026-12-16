@@ -1,0 +1,42 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage[margin=19mm,top=18mm,bottom=15mm]{geometry}
+\usepackage{fontspec,booktabs,tabularx}
+\setmainfont{NimbusRoman}[Extension=.otf,UprightFont=*-Regular,BoldFont=*-Bold,ItalicFont=*-Italic,BoldItalicFont=*-BoldItalic]
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\newcommand{\parttitle}[1]{\par\addvspace{13pt}{\large\bfseries #1\par}\nobreak}
+\begin{document}
+\fontsize{10.5}{14.6}\selectfont
+{\centering{\fontsize{22}{25}\selectfont NYC Bike Availability\par}
+{\large\itshape Прогноз доступности велосипедов Citi Bike на 5–60 минут с шагом 5 минут\par}}\vspace{8pt}
+Пользователь выбирает станцию по ожидаемому числу велосипедов к моменту прихода. Оператор проката может заранее выявить станции с риском дефицита и спланировать перераспределение велосипедов.\par
+\parttitle{1 \quad  Источники данных}
+\textbf{История поездок (Citi Bike Trip Data).} Группируем поездки по станциям и интервалам в 5 минут. На основе этих данных модели прогнозируют число прибытий (inflow) и отправлений (outflow).\par
+\textbf{Online-данные (GBFS API).} Текущее число доступных велосипедов не входит в признаки моделей. Сервис использует его только для расчёта ожидаемого запаса на станции.\par
+{\centering\large\itshape Ожидаемый запас $=$ текущий запас $+\sum$ inflow $-\sum$ outflow\par}
+\parttitle{2 \quad  Переобучение — sliding window на 12 месяцев}
+Каждый новый месяц заменяет самый старый. Например, после публикации данных за январь 2026 года окно сдвигается с января–декабря 2025 года на февраль 2025 года – январь 2026 года.\par
+На первых 11 месяцах обучаем кандидата. На 12-м месяце подбираем число итераций и сравниваем кандидата с действующей моделью. Если обе модели потоков прошли проверку по MAE и RMSE без ухудшения, сервис активирует версию, обученную на всех 12 месяцах. Обновление происходит между запросами.\par
+\parttitle{3 \quad  Стек и роли компонентов}
+\par{\fontsize{10}{12.5}\selectfont\renewcommand{\arraystretch}{1.55}\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{.265\linewidth}>{\raggedright\arraybackslash}X@{}}\toprule
+\textit{Streamlit, Folium} & Карта станций, выбор горизонта, прогноз и история запросов с фильтрами.\\
+\textit{Apache Kafka} & Брокер сообщений между UI и inference worker. Запрос и ответ связаны по request\_id.\\
+\textit{Python, LightGBM} & Обучение двух моделей и расчёт прогноза по станции и времени.\\
+\textit{Docker Compose, Airflow} & Compose запускает сервисы. После включения DAG Airflow ежедневно в 06:00 UTC проверяет архивы, запускает ETL и при необходимости переобучение.\\
+\textit{pandas, PyArrow, Parquet} & Чтение CSV по частям, агрегация поездок и запись данных для обучения в Parquet.\\
+\textit{dbt, ClickHouse} & dbt строит и проверяет витрины. ClickHouse хранит признаки и историю запросов за 30 дней.\\
+\textit{MLflow, PostgreSQL} & MLflow сохраняет параметры, метрики и артефакты. PostgreSQL хранит метаданные Airflow и MLflow.\\
+\textit{Grafana, Prometheus, cAdvisor} & Grafana показывает запасы, прогнозы, ошибки и p95 времени обработки. Prometheus хранит метрики CPU, RAM и сети от cAdvisor за 7 дней.\\
+\bottomrule\end{tabularx}\par}
+\par\vspace{13pt}\noindent
+\begin{minipage}[t]{.475\linewidth}\raggedright \parttitle{4 \quad  Качество прогноза потоков}
+Обучение за 2025 год. Validation за январь, апрель и июль 2026 года охватывает 62,15 млн наблюдений для каждого потока.\par
+\par{\fontsize{10}{12.5}\selectfont\renewcommand{\arraystretch}{1.55}\begin{tabularx}{\linewidth}{@{}Xrr@{}}\toprule\textbf{Поездки за 5 минут} & \textbf{MAE} & \textbf{RMSE}\\\midrule
+Прибытия & 0,2235 & 0,4788\\
+Отправления & 0,2213 & 0,4793\\\bottomrule\end{tabularx}\par}\end{minipage}\hfill%
+\begin{minipage}[t]{.475\linewidth}\raggedright \parttitle{5 \quad  Локальный throughput}
+\textbf{283,2 прогноза/с.} Один процесс на AMD Ryzen 5 5600X выполнил 1 000 вызовов за 3,531 с после прогрева на 100 станциях.\par
+Замер включает подготовку признаков и обе модели на один пятиминутный интервал. Kafka, ClickHouse, GBFS API и UI в замер не входят.\par\end{minipage}
+
+\end{document}

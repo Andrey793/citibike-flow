@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NYC Bike Availability — прогноз доступности велосипедов Citi Bike</title>
+<style>
+@page{size:A4;margin:0}
+*{box-sizing:border-box}
+body{margin:0;color:black;background:white;font:10.5pt/1.33 "Nimbus Roman","Times New Roman",serif}
+article{width:210mm;margin:auto;padding:18mm 19mm}
+header{text-align:center;margin-bottom:4mm}
+h1{font-weight:normal;font-size:23pt;margin:0}
+header p{font-size:12pt;font-style:italic}
+h2{font-size:12pt;margin:5mm 0 2mm}
+p{margin:1.75mm 0}
+table{width:100%;border-collapse:collapse;font-size:10pt;border-block:1pt solid}
+th,td{text-align:left;vertical-align:top;padding:1.15mm 2mm 1.15mm 0}
+th{width:28%;font-weight:normal;font-style:italic}
+thead{border-bottom:.5pt solid}
+thead th{font-weight:bold;font-style:normal;width:auto}
+.equation{text-align:center;font-size:11pt;margin:2.5mm 0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:7mm}
+.grid td,.grid th{text-align:right}
+.grid tr :first-child{text-align:left}
+@media screen and (max-width:800px){article{width:100%;padding:5vw}.grid{grid-template-columns:1fr;gap:0}}
+</style>
+</head>
+<body><article>
+<header><h1>NYC Bike Availability</h1>
+<p>Прогноз доступности велосипедов Citi Bike на 5–60 минут с шагом 5 минут</p></header>
+<p>Пользователь выбирает станцию по ожидаемому числу велосипедов к моменту прихода. Оператор проката может заранее выявить станции с риском дефицита и спланировать перераспределение велосипедов.</p>
+<h2>1 &nbsp; Источники данных</h2>
+<p><b>История поездок (Citi Bike Trip Data).</b> Группируем поездки по станциям и интервалам в 5 минут. На основе этих данных модели прогнозируют число прибытий (inflow) и отправлений (outflow).</p>
+<p><b>Online-данные (GBFS API).</b> Текущее число доступных велосипедов не входит в признаки моделей. Сервис использует его только для расчёта ожидаемого запаса на станции.</p>
+<p class="equation"><i>Ожидаемый запас</i> = <i>текущий запас</i> + Σ <i>inflow</i> − Σ <i>outflow</i></p>
+<h2>2 &nbsp; Переобучение — sliding window на 12 месяцев</h2>
+<p>Каждый новый месяц заменяет самый старый. Например, после публикации данных за январь 2026 года окно сдвигается с января–декабря 2025 года на февраль 2025 года – январь 2026 года.</p>
+<p>На первых 11 месяцах обучаем кандидата. На 12-м месяце подбираем число итераций и сравниваем кандидата с действующей моделью. Если обе модели потоков прошли проверку по MAE и RMSE без ухудшения, сервис активирует версию, обученную на всех 12 месяцах. Обновление происходит между запросами.</p>
+<h2>3 &nbsp; Стек и роли компонентов</h2>
+<table><tbody>
+<tr><th>Streamlit, Folium</th><td>Карта станций, выбор горизонта, прогноз и история запросов с фильтрами.</td></tr>
+<tr><th>Apache Kafka</th><td>Брокер сообщений между UI и inference worker. Запрос и ответ связаны по request_id.</td></tr>
+<tr><th>Python, LightGBM</th><td>Обучение двух моделей и расчёт прогноза по станции и времени.</td></tr>
+<tr><th>Docker Compose, Airflow</th><td>Compose запускает сервисы. После включения DAG Airflow ежедневно в 06:00 UTC проверяет архивы, запускает ETL и при необходимости переобучение.</td></tr>
+<tr><th>pandas, PyArrow, Parquet</th><td>Чтение CSV по частям, агрегация поездок и запись данных для обучения в Parquet.</td></tr>
+<tr><th>dbt, ClickHouse</th><td>dbt строит и проверяет витрины. ClickHouse хранит признаки и историю запросов за 30 дней.</td></tr>
+<tr><th>MLflow, PostgreSQL</th><td>MLflow сохраняет параметры, метрики и артефакты. PostgreSQL хранит метаданные Airflow и MLflow.</td></tr>
+<tr><th>Grafana, Prometheus, cAdvisor</th><td>Grafana показывает запасы, прогнозы, ошибки и p95 времени обработки. Prometheus хранит метрики CPU, RAM и сети от cAdvisor за 7 дней.</td></tr>
+</tbody></table>
+<div class="grid">
+<section><h2>4 &nbsp; Качество прогноза потоков</h2>
+<p>Обучение за 2025 год. Validation за январь, апрель и июль 2026 года охватывает 62,15 млн наблюдений для каждого потока.</p>
+<table><thead><tr><th>Поездки за 5 минут</th><th>MAE</th><th>RMSE</th></tr></thead>
+<tbody><tr><td>Прибытия</td><td>0,2235</td><td>0,4788</td></tr>
+<tr><td>Отправления</td><td>0,2213</td><td>0,4793</td></tr></tbody></table></section>
+<section><h2>5 &nbsp; Локальный throughput</h2>
+<p><b>283,2 прогноза/с.</b> Один процесс на AMD Ryzen 5 5600X выполнил 1 000 вызовов за 3,531 с после прогрева на 100 станциях.</p>
+<p>Замер включает подготовку признаков и обе модели на один пятиминутный интервал. Kafka, ClickHouse, GBFS API и UI в замер не входят.</p></section>
+</div>
+</article></body></html>

@@ -1,0 +1,26 @@
+__pycache__/
+# serving_bundle/ is intentionally tracked for clone-and-serve deployments.
+data/
+*-citibike-tripdata*.csv
+.pytest_cache/
+data/builds/
+processing/dbt/target/
+processing/dbt/logs/
+.env
+.aws/
+.codex/
+.agents/
+data/jobs/
+data/manifests/
+data/training/
+data/raw/months/
+models/versions/
+models/active.json
+
+# Local development
+/tests/
+/experiments/
+*.ipynb
+.ipynb_checkpoints/
+.vscode/
+.venv/

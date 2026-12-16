@@ -1,0 +1,431 @@
+x-airflow: &airflow
+  image: bike-airflow:local
+  build:
+    context: .
+    dockerfile: orchestration/Dockerfile
+  environment: &airflow-environment
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow-local@postgres/airflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__PARALLELISM: "2"
+    AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG: "2"
+    AIRFLOW__CORE__FERNET_KEY: ""
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-api:8080/execution/
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:-bike-local-jwt-secret-change-before-sharing}
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: admin:admin
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/passwords.json
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    TRAINING_MEMORY_LIMIT: ${TRAINING_MEMORY_LIMIT:-15g}
+    BIKE_UPDATE_SCHEDULE: ${BIKE_UPDATE_SCHEDULE-0 6 * * *}
+    CLICKHOUSE_HOST: clickhouse
+    CLICKHOUSE_PORT: "8123"
+    CLICKHOUSE_DATABASE: bike
+    CLICKHOUSE_USER: bike
+    CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-bike-local}
+    MLFLOW_TRACKING_URI: http://mlflow:5000
+    MLFLOW_EXPERIMENT_NAME: ${MLFLOW_EXPERIMENT_NAME:-bike-demand-rolling}
+  volumes:
+    - airflow-logs:/opt/airflow/logs
+  depends_on:
+    airflow-init:
+      condition: service_completed_successfully
+  restart: unless-stopped
+
+services:
+  ui:
+    labels: {bike.project: bike-demand}
+    restart: unless-stopped
+    build:
+      context: .
+      dockerfile: ui/Dockerfile
+    ports:
+      - "8501:8501"
+    environment:
+      GBFS_URL: ${GBFS_URL:-https://gbfs.citibikenyc.com/gbfs/2.3/gbfs.json}
+      KAFKA_BROKERS: kafka:19092
+      KAFKA_REQ_TOPIC: inference.requests
+      KAFKA_ANS_TOPIC: inference.answers
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_HISTORY_USER: grafana_reader
+      CLICKHOUSE_HISTORY_PASSWORD: ${GRAFANA_CLICKHOUSE_PASSWORD:-grafana-local}
+    depends_on:
+      kafka-setup:
+        condition: service_completed_successfully
+      monitoring-init:
+        condition: service_completed_successfully
+
+  clickhouse:
+    labels: {bike.project: bike-demand}
+    restart: unless-stopped
+    image: clickhouse/clickhouse-server:25.3.8.23
+    mem_limit: 5g
+    environment:
+      CLICKHOUSE_USER: bike
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-bike-local}
+      CLICKHOUSE_DB: bike
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "127.0.0.1:8123:8123"
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --user \"$$CLICKHOUSE_USER\" --password \"$$CLICKHOUSE_PASSWORD\" --query 'SELECT 1'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+
+  processing:
+    labels: {bike.project: bike-demand}
+    image: bike-processing:local
+    user: "1000:1000"
+    build:
+      context: .
+      dockerfile: processing/Dockerfile
+    # Job image: build it with the stack; Airflow supplies real job arguments.
+    command: ["--help"]
+    environment: &clickhouse-environment
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "8123"
+      CLICKHOUSE_DATABASE: bike
+      CLICKHOUSE_USER: bike
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-bike-local}
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models
+      - mlflow-artifacts:/mlartifacts
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+
+  inference:
+    labels: {bike.project: bike-demand}
+    build:
+      context: .
+      dockerfile: inference/Dockerfile
+    environment:
+      <<: *clickhouse-environment
+      GBFS_URL: ${GBFS_URL:-https://gbfs.citibikenyc.com/gbfs/2.3/gbfs.json}
+      KAFKA_BROKERS: kafka:19092
+      KAFKA_REQ_TOPIC: inference.requests
+      KAFKA_ANS_TOPIC: inference.answers
+      KAFKA_GROUP_ID: bike-demand-inference
+      MODEL_DIR: /app/models/lightgbm_2025
+      MODEL_ROOT: /app/models
+      FALLBACK_BUNDLE: /app/serving_bundle
+    volumes:
+      - ./models:/app/models:ro
+      - ./serving_bundle:/app/serving_bundle:ro
+    restart: unless-stopped
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      kafka-setup:
+        condition: service_completed_successfully
+      airflow-init:
+        condition: service_completed_successfully
+
+  kafka:
+    labels: {bike.project: bike-demand}
+    restart: unless-stopped
+    image: apache/kafka:4.0.0
+    ports:
+      - "9092:9092"              
+    environment:
+      KAFKA_NODE_ID: 1                              
+      KAFKA_PROCESS_ROLES: broker,controller         
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093   
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER    
+       
+      
+      KAFKA_LISTENERS: PLAINTEXT://:19092,CONTROLLER://:9093,PLAINTEXT_HOST://:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:19092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+
+      
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0     
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+  kafka-setup:
+    labels: {bike.project: bike-demand}
+    image: apache/kafka:4.0.0             
+    depends_on:
+      kafka:
+        condition: service_healthy         
+    entrypoint: ["/bin/sh", "-c"]            
+    command:
+      - |
+        set -e
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 \
+          --create --if-not-exists \
+          --topic inference.requests \
+          --partitions 1 \
+          --replication-factor 1
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 \
+          --create --if-not-exists \
+          --topic inference.answers \
+          --partitions 1 \
+          --replication-factor 1
+  
+  # Сервис для удобного просмотра топиков и настройки kafka
+  kafka-ui:
+    labels: {bike.project: bike-demand}
+    restart: unless-stopped
+    image: kafbat/kafka-ui:b0fa145
+    depends_on:
+      - kafka
+    ports:
+      - "${KAFKA_UI_PORT:-8080}:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:19092
+      DYNAMIC_CONFIG_ENABLED: "true"
+
+  training:
+    labels: {bike.project: bike-demand}
+    image: bike-training:local
+    user: "1000:1000"
+    build:
+      context: .
+      dockerfile: training/Dockerfile
+    command: ["--help"]
+    mem_limit: ${TRAINING_MEMORY_LIMIT:-15g}
+    cpus: 4
+    environment:
+      <<: *clickhouse-environment
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_EXPERIMENT_NAME: ${MLFLOW_EXPERIMENT_NAME:-bike-demand-rolling}
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models
+      - mlflow-artifacts:/mlartifacts
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+
+  postgres:
+    labels: {bike.project: bike-demand}
+    restart: unless-stopped
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: postgres-local
+    volumes:
+      - orchestration-postgres:/var/lib/postgresql/data
+      - ./orchestration/postgres.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  mlflow:
+    labels: {bike.project: bike-demand}
+    restart: unless-stopped
+    image: bike-mlflow:local
+    build:
+      context: .
+      dockerfile: orchestration/mlflow.Dockerfile
+    environment:
+      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    command:
+      - mlflow
+      - server
+      - --host=0.0.0.0
+      - --port=5000
+      - --workers=1
+      - --backend-store-uri=postgresql+psycopg2://mlflow:mlflow-local@postgres/mlflow
+      - --serve-artifacts
+      - --artifacts-destination=/mlartifacts
+      - --allowed-hosts=mlflow:5000,localhost:5000,127.0.0.1:5000
+    ports:
+      - "127.0.0.1:${MLFLOW_PORT:-5000}:5000"
+    volumes:
+      - mlflow-artifacts:/mlartifacts
+    mem_limit: 700m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  airflow-init:
+    labels: {bike.project: bike-demand}
+    <<: *airflow
+    user: "0:0"
+    command: ["python", "/opt/airflow/airflow_init.py"]
+    volumes:
+      - airflow-logs:/opt/airflow/logs
+      - ./data:/app/data
+      - ./models:/app/models
+      - ./serving_bundle:/app/serving_bundle:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  airflow-api:
+    labels: {bike.project: bike-demand}
+    <<: *airflow
+    command: ["api-server", "--workers", "1"]
+    ports:
+      - "127.0.0.1:${AIRFLOW_PORT:-8082}:8080"
+    mem_limit: 900m
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 30
+
+  airflow-scheduler:
+    labels: {bike.project: bike-demand}
+    <<: *airflow
+    # Local Docker jobs need socket access; no host group-ID setup is required.
+    user: "0:0"
+    command: scheduler
+    mem_limit: 1800m
+    volumes:
+      - airflow-logs:/opt/airflow/logs
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./data:/app/data
+      - ./models:/app/models
+      - mlflow-artifacts:/mlartifacts
+    depends_on:
+      airflow-api:
+        condition: service_healthy
+      processing:
+        condition: service_completed_successfully
+      training:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8974/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+
+  airflow-dag-processor:
+    labels: {bike.project: bike-demand}
+    <<: *airflow
+    command: dag-processor
+    mem_limit: 900m
+
+  monitoring-init:
+    labels: {bike.project: bike-demand}
+    image: bike-processing:local
+    build:
+      context: .
+      dockerfile: processing/Dockerfile
+    entrypoint: [python, -m, monitoring.database]
+    environment:
+      <<: *clickhouse-environment
+      GRAFANA_CLICKHOUSE_PASSWORD: ${GRAFANA_CLICKHOUSE_PASSWORD:-grafana-local}
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    restart: "no"
+
+  cadvisor:
+    labels: {bike.project: bike-demand}
+    image: ghcr.io/google/cadvisor:0.55.1
+    privileged: true
+    pid: host
+    cgroup: host
+    command:
+      # /proc/1/root refers to the Docker VM, including under Docker Desktop/WSL.
+      - --containerd=/proc/1/root/run/containerd/containerd.sock
+      - --docker_only=true
+      - --enable_metrics=cpu,memory,network
+      - --housekeeping_interval=15s
+      - --global_housekeeping_interval=15s
+      - --allow_dynamic_housekeeping=false
+      - --storage_duration=1m
+      - --store_container_labels=false
+      - --whitelisted_container_labels=bike.project,bike.job,com.docker.compose.service
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /sys:/sys:ro
+    mem_limit: 256m
+    cpus: 0.5
+    restart: unless-stopped
+
+  prometheus:
+    labels: {bike.project: bike-demand}
+    image: prom/prometheus:v3.5.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    mem_limit: 384m
+    restart: unless-stopped
+    depends_on:
+      - cadvisor
+
+  grafana:
+    labels: {bike.project: bike-demand}
+    image: bike-grafana:local
+    build:
+      context: .
+      dockerfile: monitoring/grafana.Dockerfile
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/bike-demand.json
+      GRAFANA_CLICKHOUSE_PASSWORD: ${GRAFANA_CLICKHOUSE_PASSWORD:-grafana-local}
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+    mem_limit: 384m
+    restart: unless-stopped
+    depends_on:
+      monitoring-init:
+        condition: service_completed_successfully
+      prometheus:
+        condition: service_started
+    healthcheck:
+      test: [CMD-SHELL, "wget -q -O /dev/null http://localhost:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  clickhouse-data:
+  kafka-data:
+  orchestration-postgres:
+  airflow-logs:
+  mlflow-artifacts:
+  prometheus-data:
+  grafana-data:

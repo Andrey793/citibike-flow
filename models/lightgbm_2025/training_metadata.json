@@ -1,0 +1,71 @@
+{
+  "lightgbm_version": "4.6.0",
+  "train_year": 2025,
+  "validation_year": 2026,
+  "validation_months": [
+    1,
+    4,
+    7
+  ],
+  "train_files": [
+    "data/processed/202501_features.parquet",
+    "data/processed/202502_features.parquet",
+    "data/processed/202503_features.parquet",
+    "data/processed/202504_features.parquet",
+    "data/processed/202505_features.parquet",
+    "data/processed/202506_features.parquet",
+    "data/processed/202507_features.parquet",
+    "data/processed/202508_features.parquet",
+    "data/processed/202509_features.parquet",
+    "data/processed/202510_features.parquet",
+    "data/processed/202511_features.parquet",
+    "data/processed/202512_features.parquet"
+  ],
+  "validation_files": [
+    "data/processed/202601_features.parquet",
+    "data/processed/202604_features.parquet",
+    "data/processed/202607_features.parquet"
+  ],
+  "feature_columns": [
+    "station_id",
+    "year",
+    "month",
+    "date",
+    "weekday",
+    "hour",
+    "minute",
+    "prev_month_avg_inflow_50min",
+    "prev_month_avg_outflow_50min",
+    "network_outflow_prev_month",
+    "station_inflow_prev_month",
+    "station_outflow_prev_month",
+    "station_inflow_last7d_prev_month",
+    "station_outflow_last7d_prev_month",
+    "neighbor_inflow_prev_month",
+    "neighbor_outflow_prev_month",
+    "neighbor_inflow_last7d_prev_month",
+    "neighbor_outflow_last7d_prev_month",
+    "incoming_neighbor_count_prev_month"
+  ],
+  "params": {
+    "objective": "poisson",
+    "metric": [
+      "rmse",
+      "mae"
+    ],
+    "learning_rate": 0.05,
+    "max_depth": 6,
+    "num_leaves": 64,
+    "max_bin": 128,
+    "force_col_wise": true,
+    "histogram_pool_size": 128,
+    "num_threads": 4,
+    "seed": 42,
+    "verbosity": -1
+  },
+  "early_stopping_rounds": 30,
+  "early_stopping_min_delta": 0.001,
+  "history_policy": "Previous published month only; features frozen at forecast month start.",
+  "training_policy": "Fresh in-memory fit on all selected training files, separately per target.",
+  "season_definition": "DJF/MAM/JJA/SON; December belongs to the following winter year."
+}
